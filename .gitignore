@@ -1,0 +1,41 @@
+# Local switch configuration and credentials
+.env
+.env.*
+!.env.example
+/config.yaml
+/config.yml
+/snmptrapd.local.conf
+/known_hosts
+.ssh/
+*.pem
+*.key
+
+# Runtime inventory, locks and debug output
+/data/
+/state/
+/tmp/
+/*.json
+/*.lock
+*.log
+junos_poe_debug.xml
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.coverage*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors and desktop metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
