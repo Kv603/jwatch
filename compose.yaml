@@ -1,0 +1,37 @@
+x-jwatch: &jwatch
+  build: .
+  image: jwatch:local
+  init: true
+  restart: unless-stopped
+  user: "${JWATCH_UID:-1000}:${JWATCH_GID:-1000}"
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+  volumes:
+    - type: bind
+      source: ${JWATCH_CONFIG_FILE:-./config.yaml}
+      target: /config/config.yaml
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${JWATCH_STATE_DIR:-./data}
+      target: /data
+    - type: bind
+      source: ${JWATCH_KNOWN_HOSTS:-./known_hosts.example}
+      target: /home/jwatch/.ssh/known_hosts
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  snmptrapd:
+    <<: *jwatch
+    ports:
+      - "${JWATCH_BIND_IP:-0.0.0.0}:${JWATCH_TRAP_PORT:-16200}:16200/udp"
+  monitor:
+    <<: *jwatch
+    command: ["python", "-m", "jwatch.runner", "poll"]

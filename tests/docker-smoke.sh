@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Requires Linux Docker Engine, Compose v2 and the Net-SNMP CLI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+export JWATCH_CONFIG_FILE="$work/config.yaml"
+export JWATCH_STATE_DIR="$work/saved state"
+export JWATCH_UID=$(id -u) JWATCH_GID=$(id -g)
+export JWATCH_TRAP_PORT=${JWATCH_TRAP_PORT:-16200}
+export JWATCH_BIND_IP=${JWATCH_BIND_IP:-$(hostname -I | awk '{print $1}')}
+project="jwatch-test-$$"
+compose() { docker compose --env-file /dev/null -p "$project" "$@"; }
+cleanup() {
+    compose logs --no-color || true
+    compose down || true
+    chmod u+w "$JWATCH_STATE_DIR" || true
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+mkdir "$JWATCH_STATE_DIR"
+cat > "$JWATCH_CONFIG_FILE" <<EOF
+host: "$JWATCH_BIND_IP"
+switch_name: smoke
+trap_community: smoke-only
+# Deliberately omit the polling community to exercise failure logging.
+EOF
+
+wait_for_log() {
+    for attempt in {1..30}; do
+        if compose logs --no-color "$1" 2>&1 | grep -F "$2" >/dev/null; then return 0; fi
+        sleep 1
+    done
+    echo "Missing $1 log: $2" >&2
+    return 1
+}
+send_trap() {
+    snmptrap -m '' -v 2c -c smoke-only "udp:$JWATCH_BIND_IP:$JWATCH_TRAP_PORT" 12345 "$@"
+}
+link_up() {
+    send_trap .1.3.6.1.6.3.1.1.5.4 .1.3.6.1.2.1.31.1.1.1.1.12 s ge-0/0/1
+}
+
+compose config -q
+compose build snmptrapd
+compose up -d --no-build --pull never
+wait_for_log monitor "Poll failed"
+wait_for_log snmptrapd "Starting snmptrapd"
+sleep 1
+link_up
+wait_for_log snmptrapd "type=link port=ge-0/0/1 status=UP"
+send_trap .1.3.6.1.2.1.105.0.1 .1.3.6.1.2.1.105.1.1.1.6.1.8 i 4
+wait_for_log snmptrapd "type=poe port=1.8 status=fault"
+test -s "$JWATCH_STATE_DIR/smoke_traps.json"
+compose up -d --force-recreate --no-build --pull never
+wait_for_log snmptrapd "Starting snmptrapd"
+sleep 1
+link_up
+wait_for_log snmptrapd "Duplicate trap"
+cp "$JWATCH_STATE_DIR/smoke_traps.json" "$work/saved.json"
+chmod 0500 "$JWATCH_STATE_DIR"
+send_trap .1.3.6.1.6.3.1.1.5.3 .1.3.6.1.2.1.2.2.1.1.12 i 12
+wait_for_log snmptrapd "State directory is not writable: /data"
+cmp "$work/saved.json" "$JWATCH_STATE_DIR/smoke_traps.json"
+chmod 0700 "$JWATCH_STATE_DIR"
+send_trap .1.3.6.1.6.3.1.1.5.3 .1.3.6.1.2.1.31.1.1.1.1.12 s ge-0/0/1
+wait_for_log snmptrapd "type=link port=ge-0/0/1 status=DOWN"
+echo "Verified UDP forwarding, persistence, error logging and recovery."

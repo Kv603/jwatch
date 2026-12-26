@@ -1,0 +1,10 @@
+# Only send runtime source to the Docker builder.
+**
+!Dockerfile
+!requirements.txt
+!monitor.py
+!port-trap.py
+!snmptrapd.conf
+!jwatch/
+!jwatch/*.py
+jwatch/__pycache__/

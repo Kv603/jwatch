@@ -1,0 +1,26 @@
+# A single switch. Use its management IP or a resolvable IPv4 hostname.
+host: 192.0.2.10
+switch_name: edge-sw
+# If traps leave a different address, set it here.
+# trap_source: 192.0.2.11
+
+# SNMPv2c polling and trap reception use independent credentials.
+community: ""
+trap_community: ""
+check_interval_seconds: 60
+flap_limit: 2
+
+# Set username for NETCONF via Junos PyEZ instead of SNMP polling.
+# username: ""
+# password: ""
+# netconf_port: 22
+# hostkey_verify: true
+
+# Each destination is optional. Leave blank to log events only.
+slack_token: ""
+slack_channel: ""
+mqtt_host: ""
+mqtt_port: 1883
+mqtt_topic: "network/switches/ports"
+iot_api_key: ""
+iot_feed_id: ""

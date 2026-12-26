@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll a Junos switch once with jwatch
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=jwatch
+WorkingDirectory=/home/jwatch
+ExecStart=/home/jwatch/.venv/bin/python /home/jwatch/monitor.py --config /home/jwatch/config.yaml
+UMask=0077
