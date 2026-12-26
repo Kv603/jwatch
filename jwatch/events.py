@@ -89,6 +89,13 @@ def transition(state, event, source, started, uptime, limit):
     last[key] = [event.status, started]
     if not previous and source == "poll":
         return None
+    if (
+        event.kind == "poe"
+        and previous
+        and {previous[0], event.status} == {"searching", "otherFault"}
+    ):
+        log.info("Suppressed PoE alert for %s: %s -> %s", event.port, previous[0], event.status)
+        return None
 
     flapping = False
     if event.kind == "link" and limit:

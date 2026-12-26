@@ -142,6 +142,8 @@ The original standalone poller updated JSON and never populated its notification
 
 PoE group and port numbers are independent of the Ethernet interface index. jwatch reports them directly. A PoE event cannot mark a link down or increment its flap count.
 
+When a port switches between `searching` and `otherFault` in either direction, jwatch logs the change and updates the saved state without sending a notification. This applies to both traps and polls. Transitions involving `fault` or `deliveringPower` still alert normally.
+
 The first poll silently records each new state. A genuine trap can alert before that baseline. Afterward, the first observation of a change wins. For example, if a poll sees a down port before a delayed linkDown trap, only the poll alerts. Outages shorter than the polling interval can go unnoticed if both traps are lost.
 
 With `flap_limit: 2`, the third link transition on a port during a clock hour carries a flapping warning. Further link alerts on that port are muted until the next hour. State still updates. Use `0` to disable muting.

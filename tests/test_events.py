@@ -97,6 +97,37 @@ class EventTests(unittest.TestCase):
         self.assertFalse(state["counts"])
         self.assertEqual(state["last_status"][PORT][0], "UP")
 
+    def test_poe_searching_other_fault_round_trip_is_silent(self):
+        searching = Event("poe", "1.8", "searching")
+        other_fault = Event("poe", "1.8", "otherFault")
+        self.poll(searching, started=100)
+        self.trap(other_fault, started=110)
+        self.assertEqual(
+            json.loads(self.history.read_text())["last_status"]["poe:1.8"], ["otherFault", 110]
+        )
+        self.poll(searching, started=120)
+        self.trap(searching, started=121)
+        self.send.assert_not_called()
+        self.assertEqual(
+            json.loads(self.history.read_text())["last_status"]["poe:1.8"], ["searching", 120]
+        )
+
+    def test_other_poe_transitions_still_alert(self):
+        power = Event("poe", "1.8", "deliveringPower")
+        other_fault = Event("poe", "1.8", "otherFault")
+        searching = Event("poe", "1.8", "searching")
+        self.poll(power)
+        self.trap(other_fault)
+        self.trap(searching)
+        self.poll(other_fault)
+        self.trap(POE)
+        self.poll(searching)
+        self.trap(power)
+        self.assertEqual(
+            [call.args[1] for call in self.send.call_args_list],
+            [other_fault, POE, searching, power],
+        )
+
     def test_flap_limit_and_recovery(self):
         self.poll(UP)
         for event in (DOWN, UP, DOWN, UP):
