@@ -97,6 +97,22 @@ class EventTests(unittest.TestCase):
         self.assertFalse(state["counts"])
         self.assertEqual(state["last_status"][PORT][0], "UP")
 
+    def test_poe_description_uses_exact_interface_not_position(self):
+        self.cfg["poe_port_offset"] = -1
+        self.poll(UP)
+        self.trap(Event("poe", "1.2", "fault"))
+        self.assertEqual(self.send.call_args.args[3], "Office")
+        self.trap(POE)
+        self.assertEqual(self.send.call_args.args[3], "")
+        self.cfg["poe_port_map"] = {"1.8": PORT}
+        self.trap(Event("poe", "1.8", "deliveringPower"))
+        self.assertEqual(self.send.call_args.args[3], "Office")
+
+    def test_unverified_poe_number_does_not_borrow_alias(self):
+        self.poll(UP)
+        self.trap(Event("poe", "1.2", "fault"))
+        self.assertEqual(self.send.call_args.args[3], "")
+
     def test_poe_searching_other_fault_round_trip_is_silent(self):
         searching = Event("poe", "1.8", "searching")
         other_fault = Event("poe", "1.8", "otherFault")
@@ -181,3 +197,7 @@ class TrapTests(unittest.TestCase):
         for number, status in [(2, "above"), (3, "cleared")]:
             payload = packet(f".1.3.6.1.2.1.105.0.{number}", ".1.3.6.1.2.1.105.1.3.1.4.1 35")
             self.assertEqual(parse_trap(payload)[2], Event("budget", "1", status))
+
+    def test_standard_power_consumption_oid(self):
+        payload = packet(".1.3.6.1.2.1.105.0.2", ".1.3.6.1.2.1.105.1.3.1.1.4.1 Gauge32: 148")
+        self.assertEqual(parse_trap(payload)[2], Event("budget", "1", "above"))

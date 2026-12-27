@@ -1,17 +1,14 @@
 """Shared state for trap and poll observations. Never hold a lock over network I/O."""
 
-import json
 import logging
-import os
-import tempfile
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from filelock import FileLock
 
 from .config import check_storage
 from .notifications import notify
+from .storage import read_json, save_json
 
 log = logging.getLogger("events")
 
@@ -23,39 +20,6 @@ class Event:
     status: str
 
 
-def read_json(path):
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise TypeError("expected a JSON object")
-        return data
-    except FileNotFoundError:
-        return {}
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Cannot read JSON {path}: {exc}") from exc
-
-
-def save_json(path, data):
-    """Replace only after a complete write on the same filesystem."""
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-        ) as f:
-            tmp = Path(f.name)
-            json.dump(data, f, allow_nan=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except (OSError, ValueError, TypeError) as exc:
-        if tmp:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                log.exception("Cannot clean up temporary file %s", tmp)
-        raise OSError(f"Cannot write JSON {path}: {exc}") from exc
-
-
 def resolve_link(event, ports):
     # Older SNMP inventories used ifIndex keys. PyEZ used base interface names.
     if event.port.startswith("ifIndex:"):
@@ -64,6 +28,27 @@ def resolve_link(event, ports):
             if str(info.get("index") or key) == index and info.get("name"):
                 return Event("link", info["name"], event.status)
     return event
+
+
+def poe_interfaces(cfg, ports, statuses):
+    """Match physical suffixes, never the position in a possibly sparse inventory."""
+    overrides = cfg.get("poe_port_map", {})
+    mapping = dict(overrides)
+    offset = cfg.get("poe_port_offset")
+    if offset is None:
+        return mapping
+    reserved = set(overrides.values())
+    for key in statuses:
+        if not key.startswith("poe:1."):
+            continue
+        row = key[4:]
+        if row in overrides:
+            continue
+        number = int(row.split(".")[1]) + offset
+        matches = ports.keys() & {f"{prefix}-0/0/{number}" for prefix in ("ge", "mge", "xe", "et")}
+        if len(matches) == 1 and matches.isdisjoint(reserved):
+            mapping[row] = matches.pop()
+    return mapping
 
 
 def transition(state, event, source, started, uptime, limit):
@@ -142,18 +127,22 @@ def record(cfg, events, *, inventory=None, started=None, uptime=None):
                         if key in state[field]:
                             state[field].setdefault(name, state[field].pop(key))
         for event in events:
-            alias = ""
             if event.kind == "link":
                 event = resolve_link(event, ports)
-                alias = by_name.get(event.port, {}).get("alias", "")
             decision = transition(state, event, source, started, uptime, cfg["flap_limit"])
             if decision:
-                alerts.append((event, alias, *decision))
+                alerts.append((event, *decision))
         if inventory is not None:
             save_json(snapshot, inventory)
+        if alerts:
+            state["revision"] = state.get("revision", 0) + 1
         save_json(history, state)
 
-    for event, alias, duration, flapping in alerts:
+    mapping = poe_interfaces(cfg, by_name, state["last_status"])
+    reverse = {name: row for row, name in mapping.items()}
+    for event, duration, flapping in alerts:
+        interface = mapping.get(event.port) if event.kind == "poe" else event.port
+        alias = by_name.get(interface, {}).get("alias", "")
         log.info(
             "Alert switch=%s source=%s type=%s port=%s status=%s%s",
             switch,
@@ -163,4 +152,18 @@ def record(cfg, events, *, inventory=None, started=None, uptime=None):
             event.status,
             " flapping" if flapping else "",
         )
-        notify(cfg, event, source, alias, duration, flapping)
+        context = {}
+        if event.kind in ("link", "poe"):
+            row = event.port if event.kind == "poe" else reverse.get(interface)
+            context = {
+                "port": interface or f"poe:{row}",
+                "link": state["last_status"].get(interface, [None])[0],
+                "poe": state["last_status"].get(f"poe:{row}", [None])[0],
+                "poe_id": row,
+                "if_index": by_name.get(interface, {}).get("index"),
+                "link_muted": bool(
+                    cfg["flap_limit"] and state["counts"].get(interface, 0) > cfg["flap_limit"]
+                ),
+                "revision": state["revision"],
+            }
+        notify(cfg, event, source, alias, duration, flapping, context=context)

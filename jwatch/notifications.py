@@ -5,15 +5,9 @@ import logging
 import time
 
 from .oids import POE_STATUS
+from .slack import slack
 
 log = logging.getLogger("notifications")
-
-
-def slack(cfg, text):
-    from slack_sdk import WebClient
-
-    client = WebClient(token=cfg["slack_token"], timeout=5, retry_handlers=[])
-    client.chat_postMessage(channel=cfg["slack_channel"], text=text, mrkdwn=False)
 
 
 def mqtt(cfg, data):
@@ -45,7 +39,7 @@ def iotplotter(cfg, data):
     response.raise_for_status()
 
 
-def notify(cfg, event, source, alias, duration, flapping):
+def notify(cfg, event, source, alias, duration, flapping, *, context=None):
     switch = cfg["switch_name"]
     port = event.port
     now = int(time.time())
@@ -74,12 +68,33 @@ def notify(cfg, event, source, alias, duration, flapping):
     tags = {"port": port, "switch": switch, "status": "flapping" if flapping else "normal"}
     payload = {"time": now, "measurement": measurement, "tags": tags, "fields": fields}
     message = f"{switch} · {title} · {event.status} ({source})"
+    if context:
+        name = context["port"]
+        if name.startswith("poe:"):
+            name = f"PoE port {event.port}"
+        if alias:
+            name += f" ({alias})"
+        states = [f"Link {context['link']}"] if context["link"] else []
+        if context["poe"]:
+            states.append(f"PoE {context['poe']}")
+        message = " · ".join([switch, name, *states]) + f" ({source})"
     if duration is not None:
         message += f" · previous state lasted {duration}s"
-    if flapping:
-        message += " · FLAPPING, muted until next hour"
+    link_flapping = flapping or bool(context and context.get("link_muted"))
+    if link_flapping:
+        message += " · FLAPPING, link alerts muted until next hour"
+    if cfg.get("slack_token"):
+        slack(
+            cfg,
+            message,
+            kind=event.kind,
+            source=source,
+            status=event.status,
+            description=alias,
+            flapping=link_flapping,
+            **(context or {}),
+        )
     for key, send, body in (
-        ("slack_token", slack, message),
         ("mqtt_host", mqtt, payload),
         ("iot_api_key", iotplotter, {series: [{"value": value, "at": now}]}),
     ):

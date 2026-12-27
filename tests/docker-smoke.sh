@@ -51,7 +51,18 @@ wait_for_log snmptrapd "type=link port=ge-0/0/1 status=UP"
 send_trap .1.3.6.1.2.1.105.0.1 .1.3.6.1.2.1.105.1.1.1.6.1.8 i 4
 wait_for_log snmptrapd "type=poe port=1.8 status=fault"
 test -s "$JWATCH_STATE_DIR/smoke_traps.json"
+# Upgrade from the single-switch format while keeping the original name and history.
+# Both targets deliberately lack polling credentials. No live switch is contacted.
+cat > "$JWATCH_CONFIG_FILE" <<EOF
+trap_community: smoke-only
+switches:
+  - host: "$JWATCH_BIND_IP"
+    switch_name: smoke
+  - host: "192.0.2.222"
+    switch_name: second
+EOF
 compose up -d --force-recreate --no-build --pull never
+wait_for_log monitor "Poll failed for 192.0.2.222"
 wait_for_log snmptrapd "Starting snmptrapd"
 sleep 1
 link_up
@@ -64,4 +75,5 @@ cmp "$work/saved.json" "$JWATCH_STATE_DIR/smoke_traps.json"
 chmod 0700 "$JWATCH_STATE_DIR"
 send_trap .1.3.6.1.6.3.1.1.5.3 .1.3.6.1.2.1.31.1.1.1.1.12 s ge-0/0/1
 wait_for_log snmptrapd "type=link port=ge-0/0/1 status=DOWN"
-echo "Verified UDP forwarding, persistence, error logging and recovery."
+test ! -e "$JWATCH_STATE_DIR/second_traps.json"
+echo "Verified UDP forwarding, upgrade, switch isolation, persistence and recovery."

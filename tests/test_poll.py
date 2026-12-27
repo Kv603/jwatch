@@ -1,5 +1,6 @@
 """Exercise real SNMPv2c queries over loopback, without a physical switch."""
 
+import asyncio
 import json
 import os
 import socketserver
@@ -42,8 +43,8 @@ class SNMPHandler(socketserver.BaseRequestHandler):
 
 
 @contextmanager
-def snmp_server():
-    with socketserver.UDPServer(("127.0.0.1", 0), SNMPHandler) as server:
+def snmp_server(address="127.0.0.1"):
+    with socketserver.UDPServer((address, 0), SNMPHandler) as server:
         server.table = {
             UPTIME: snmp.TimeTicks(12345),
             poll.COLUMNS["name"] + ".12": snmp.OctetString("ge-0/0/1"),
@@ -63,6 +64,42 @@ def snmp_server():
 
 
 class PollTests(unittest.TestCase):
+    def test_snmp_power_in_watts(self):
+        with snmp_server() as server:
+            self.cfg["snmp_port"] = server.server_address[1]
+            server.table["1.3.6.1.2.1.105.1.3.1.1.2.1"] = snmp.Gauge32(370)
+            server.table["1.3.6.1.2.1.105.1.3.1.1.4.1"] = snmp.Gauge32(148)
+            sample = asyncio.run(poll.poll_snmp(self.cfg))
+            self.assertEqual(getattr(sample, "budget", None), {"1": 370})
+            self.assertEqual(sample.consumption, {"1": 148})
+
+    def test_pyez_collects_power_even_when_detection_fails(self):
+        xml = etree.fromstring("""<interface-information>
+            <physical-interface><name>mge-0/0/7</name><description>Camera</description>
+            <oper-status>up</oper-status></physical-interface></interface-information>""")
+        with patch("jnpr.junos.Device") as device:
+            rpc = device.return_value.__enter__.return_value.rpc
+            rpc.get_interface_information.return_value = xml
+
+            def cli(command, format):
+                oid = command.split()[-1]
+                if oid == POE_DETECTION:
+                    raise RuntimeError("missing table")
+                reply = etree.Element("output")
+                reply.text = {
+                    "1.3.6.1.2.1.105.1.3.1.1.2": "pethMainPsePower.1 = Gauge32: 370",
+                    "1.3.6.1.2.1.105.1.3.1.1.4": ".1.3.6.1.2.1.105.1.3.1.1.4.1 = 0",
+                }[oid]
+                return reply
+
+            rpc.cli.side_effect = cli
+            with self.assertLogs("monitor", "WARNING"):
+                sample = poll.poll_pyez({**self.cfg, "username": "test", "password": "test"})
+        self.assertIn("mge-0/0/7", sample[0])
+        self.assertEqual(sample.budget, {"1": 370})
+        self.assertEqual(sample.consumption, {"1": 0})
+        self.assertEqual(sample.poe, {})
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -121,6 +158,39 @@ class PollTests(unittest.TestCase):
             self.assertIn("Duplicate trap", duplicate.stderr)
             self.assertNotIn("Alert switch=", duplicate.stderr)
 
+    def test_parallel_snmp_peers_and_restarts(self):
+        with snmp_server() as east, snmp_server("127.0.0.2") as west:
+            self.cfg.pop("host")
+            self.cfg.pop("switch_name")
+            self.cfg["switches"] = [
+                {"host": "127.0.0.1", "snmp_port": east.server_address[1], "switch_name": "east"},
+                {"host": "127.0.0.2", "snmp_port": west.server_address[1]},
+            ]
+            west.table[poll.COLUMNS["oper"] + ".12"] = snmp.Integer(2)
+            first = self.command()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            saved = Path(self.cfg["state_dir"])
+            self.assertEqual(json.loads((saved / "east.json").read_text())["ge-0/0/1"]["oper"], "1")
+            self.assertEqual(
+                json.loads((saved / "127.0.0.2.json").read_text())["ge-0/0/1"]["oper"], "2"
+            )
+            del east.table[poll.COLUMNS["oper"] + ".12"]
+            west.table[poll.COLUMNS["oper"] + ".12"] = snmp.Integer(1)
+            second = self.command()
+            self.assertEqual(second.returncode, 1, second.stderr)
+            self.assertIn("Alert switch=127.0.0.2", second.stderr)
+            self.assertIn("Poll failed for 127.0.0.1", second.stderr)
+            self.assertEqual(json.loads((saved / "east_health.json").read_text())["failures"], 1)
+            self.assertEqual(
+                json.loads((saved / "127.0.0.2_health.json").read_text())["failures"], 0
+            )
+
+    def test_snmp_timeout_is_a_connectivity_failure(self):
+        from pysnmp.proto.errind import requestTimedOut
+
+        with self.assertRaises(TimeoutError):
+            poll.checked((requestTimedOut, 0, 0, []))
+
     def test_empty_result_fails_on_stderr(self):
         with snmp_server() as server:
             self.cfg["snmp_port"] = server.server_address[1]
@@ -129,7 +199,15 @@ class PollTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Poll failed", result.stderr)
             self.assertIn("No usable", result.stderr)
-            self.assertFalse(list(Path(self.cfg["state_dir"]).glob("*.json")))
+            self.assert_only_failure("Polling failed")
+
+    def assert_only_failure(self, cause):
+        folder = Path(self.cfg["state_dir"])
+        self.assertEqual([p.name for p in folder.glob("*.json")], ["test_health.json"])
+        health = json.loads((folder / "test_health.json").read_text())
+        self.assertEqual(health["failures"], 1)
+        self.assertEqual(health["cause"], cause)
+        self.assertNotIn("last_success", health)
 
     def test_missing_poe_table_still_saves_links(self):
         with snmp_server() as server:
@@ -160,7 +238,7 @@ class PollTests(unittest.TestCase):
         self.assertIn("test_traps.json", broken.stderr)
         self.assertNotIn("Alert switch=", broken.stderr)
 
-    def test_poll_errors_and_no_writes(self):
+    def test_poll_errors_leave_inventory_and_history_untouched(self):
         self.config.write_text(yaml.safe_dump(self.cfg))
         with (
             patch.dict(os.environ, self.env),
@@ -169,7 +247,7 @@ class PollTests(unittest.TestCase):
         ):
             self.assertEqual(monitor.main([]), 1)
         self.assertIn("unreachable", str(logs.output))
-        self.assertFalse(list(Path(self.cfg["state_dir"]).glob("*.json")))
+        self.assert_only_failure("Switch unreachable")
 
     def test_poll_write_error_on_stderr(self):
         with snmp_server() as server:

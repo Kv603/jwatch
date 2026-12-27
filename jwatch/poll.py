@@ -1,11 +1,12 @@
-"""Single-switch data collection. Only explicit operational readings change state."""
+"""Collect one switch's interface and optional PoE tables."""
 
 import asyncio
 import logging
 import re
+from typing import NamedTuple
 
 from .events import Event
-from .oids import IF_NAME, POE_DETECTION, POE_STATUS, UPTIME
+from .oids import IF_NAME, POE_BUDGET, POE_CONSUMPTION, POE_DETECTION, POE_STATUS, UPTIME
 
 log = logging.getLogger("monitor")
 COLUMNS = {
@@ -15,6 +16,14 @@ COLUMNS = {
     "oper": "1.3.6.1.2.1.2.2.1.8",
     "last_change": "1.3.6.1.2.1.2.2.1.9",
 }
+
+
+class Sample(NamedTuple):
+    ports: dict
+    poe: dict
+    uptime: int | None
+    budget: dict
+    consumption: dict
 
 
 def observations(ports, poe):
@@ -45,6 +54,10 @@ def snmp_inventory(columns):
 def checked(reply):
     error, status, _, bindings = reply
     if error:
+        from pysnmp.proto.errind import RequestTimedOut
+
+        if isinstance(error, RequestTimedOut):
+            raise TimeoutError(str(error))
         raise RuntimeError(str(error))
     if status:
         raise RuntimeError(status.prettyPrint())
@@ -91,27 +104,49 @@ async def poll_snmp(cfg):
         tick_reply = await get_cmd(*session, ObjectType(ObjectIdentity(UPTIME)), lookupMib=False)
         uptime = int(checked(tick_reply)[0][1])
         columns = {key: await walk(oid) for key, oid in COLUMNS.items()}
-        poe = {}
-        try:
-            rows = await walk(POE_DETECTION)
-            poe = {
-                k: int(v)
-                for k, v in rows.items()
-                if re.fullmatch(r"\d+\.\d+", k) and v.isdigit() and int(v) in POE_STATUS
-            }
-        except Exception as exc:  # noqa: BLE001 - optional PoE data cannot invalidate link data
-            log.warning("PoE query failed for %s: %s", cfg["host"], exc)
-        return snmp_inventory(columns), poe, uptime
+
+        async def optional(oid):
+            try:
+                return await walk(oid)
+            except Exception as exc:  # noqa: BLE001 - optional tables fail independently
+                log.warning("PoE query %s failed for %s: %s", oid, cfg["host"], exc)
+                return {}
+
+        poe = {
+            k: int(v)
+            for k, v in (await optional(POE_DETECTION)).items()
+            if re.fullmatch(r"\d+\.\d+", k) and v.isdigit() and int(v) in POE_STATUS
+        }
+
+        async def watts(oid):
+            rows = await optional(oid)
+            return {k: int(v) for k, v in rows.items() if k.isdigit() and v.isdigit()}
+
+        return Sample(
+            snmp_inventory(columns),
+            poe,
+            uptime,
+            await watts(POE_BUDGET),
+            await watts(POE_CONSUMPTION),
+        )
     finally:
         engine.close_dispatcher()
 
 
 def pyez_inventory(xml):
     ports = {}
-    codes = {"up": "1", "down": "2"}
+    codes = {
+        "up": "1",
+        "down": "2",
+        "testing": "3",
+        "unknown": "4",
+        "dormant": "5",
+        "notpresent": "6",
+        "lowerlayerdown": "7",
+    }
     for row in xml.findall(".//physical-interface"):
         name = (row.findtext("name") or "").strip()
-        if not name.startswith(("ge-", "xe-", "et-")):
+        if not name.startswith(("ge-", "mge-", "xe-", "et-")):
             continue
         ports[name] = {
             "name": name,
@@ -140,6 +175,11 @@ def pyez_poe(text):
     return rows
 
 
+def pyez_watts(text, oid, label):
+    pattern = rf"(?:{label}|{re.escape(oid)})\.(\d+)\s*=\s*(?:\w+:\s*)?(\d+)\b"
+    return {group: int(watts) for group, watts in re.findall(pattern, text)}
+
+
 def poll_pyez(cfg):
     from jnpr.junos import Device
 
@@ -152,15 +192,44 @@ def poll_pyez(cfg):
         hostkey_verify=cfg.get("hostkey_verify", True),
     ) as dev:
         ports = pyez_inventory(dev.rpc.get_interface_information(media=True))
-        poe = {}
-        try:
-            # The switch provides the same group.port identifiers as PoE traps.
-            reply = dev.rpc.cli(f"show snmp mib walk {POE_DETECTION}", format="text")
-            poe = pyez_poe("".join(reply.itertext()))
-        except Exception as exc:  # noqa: BLE001 - optional PoE data cannot invalidate link data
-            log.warning("PoE query failed for %s: %s", cfg["host"], exc)
-        return ports, poe, None
+
+        def optional(oid):
+            try:
+                reply = dev.rpc.cli(f"show snmp mib walk {oid}", format="text")
+                return "".join(reply.itertext())
+            except Exception as exc:  # noqa: BLE001 - optional tables fail independently
+                log.warning("PoE query %s failed for %s: %s", oid, cfg["host"], exc)
+                return ""
+
+        return Sample(
+            ports,
+            pyez_poe(optional(POE_DETECTION)),
+            None,
+            pyez_watts(optional(POE_BUDGET), POE_BUDGET, "pethMainPsePower"),
+            pyez_watts(optional(POE_CONSUMPTION), POE_CONSUMPTION, "pethMainPseConsumptionPower"),
+        )
 
 
 def poll_switch(cfg):
-    return poll_pyez(cfg) if cfg.get("username") else asyncio.run(poll_snmp(cfg))
+    if not cfg.get("username"):
+        return asyncio.run(poll_snmp(cfg))
+    from jnpr.junos.exception import (
+        ConnectClosedError,
+        ConnectRefusedError,
+        ConnectTimeoutError,
+        ConnectUnknownHostError,
+        ProbeError,
+        RpcTimeoutError,
+    )
+
+    try:
+        return poll_pyez(cfg)
+    except (
+        ConnectTimeoutError,
+        ConnectClosedError,
+        ConnectRefusedError,
+        ConnectUnknownHostError,
+        RpcTimeoutError,
+        ProbeError,
+    ) as exc:
+        raise ConnectionError(type(exc).__name__) from exc
