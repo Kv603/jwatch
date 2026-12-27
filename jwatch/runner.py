@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,30 @@ from .config import check_storage, configure_logging, load_config
 
 log = logging.getLogger("jwatch")
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def log_startup():
+    """Report the container identity and mount metadata before reading any configuration."""
+    if os.name == "posix":
+        log.info("Startup effective uid=%d gid=%d", os.geteuid(), os.getegid())
+    for label, path in (
+        ("config", Path(os.getenv("JWATCH_CONFIG", "config.yaml"))),
+        ("data", Path(os.getenv("JWATCH_DATA", "data"))),
+    ):
+        try:
+            info = path.stat()
+        except OSError as exc:
+            log.warning("Startup %s path=%s stat failed: %s", label, path, exc)
+            continue
+        log.info(
+            "Startup %s path=%s uid=%d gid=%d mode=%04o (%s)",
+            label,
+            path,
+            info.st_uid,
+            info.st_gid,
+            stat.S_IMODE(info.st_mode),
+            stat.filemode(info.st_mode),
+        )
 
 
 def schedule():
@@ -64,6 +89,7 @@ def listen():
 
 if __name__ == "__main__":
     configure_logging()
+    log_startup()
     if sys.argv[1:] == ["poll"]:
         schedule()
     elif sys.argv[1:] == ["listen"]:
