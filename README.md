@@ -223,6 +223,7 @@ docker compose exec monitor sh -c 'id && ls -ld /data && ls -l /data'
 docker compose port --protocol udp snmptrapd 16200
 ```
 
+- **Permission denied on `/app/jwatch/__init__.py`** — An older image can inherit owner-only permissions from the checkout. After updating the Dockerfile, run `docker compose up -d --build --force-recreate` to rebuild the shared image and replace both containers. The build sets permissions on the application code and template inside the image. Keep the host configuration private and the services running under their configured UID and GID.
 - **Poll failed** — Check the host, read credentials, source address allowed by Junos and access to UDP 161 or the configured NETCONF port. A missing PoE table alone produces a warning.
 - **No events** — Check the published UDP port, firewall, matching group name and `trap_source`. On Docker setups that translate source addresses, check the address reported by the listener before changing the allowed sender.
 - **Cannot write JSON** — Check the logged path, UID/GID, directory permissions, free space and whether the mount is read-only. jwatch uses a per-switch lock and replaces each file atomically. A failed replacement preserves the prior version of that file. Repair invalid state from a backup while both services are stopped.
