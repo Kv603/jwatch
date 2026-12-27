@@ -6,20 +6,26 @@ import re
 import socket
 
 from .events import Event
-from .oids import IF_NAME, POE_DETECTION, POE_STATUS, UPTIME
+from .oids import IF_NAME, POE_CONSUMPTION, POE_DETECTION, POE_STATUS, UPTIME
 
 log = logging.getLogger("trap")
 TRAP_OID = "1.3.6.1.6.3.1.1.4.1.0"
 IF_INDEX = "1.3.6.1.2.1.2.2.1.1"
-POWER = "1.3.6.1.2.1.105.1.3.1.4"
+LEGACY_POWER = "1.3.6.1.2.1.105.1.3.1.4"
 LINK = {"1.3.6.1.6.3.1.1.5.3": "DOWN", "1.3.6.1.6.3.1.1.5.4": "UP"}
 POE_TRAP = "1.3.6.1.2.1.105.0."
 
 
 def check_source(cfg, source):
+    if "switches" in cfg:
+        for switch in cfg["switches"]:
+            if source == (switch.get("trap_source") or switch["host"]):
+                return switch
+        raise ValueError(f"Unexpected trap source {source}")
     expected = cfg.get("trap_source") or cfg["host"]
     if source not in socket.gethostbyname_ex(expected)[2]:
         raise ValueError(f"Unexpected trap source {source}, expected {expected}")
+    return cfg
 
 
 def integer(value):
@@ -65,7 +71,9 @@ def parse_trap(payload):
             raise ValueError(f"Invalid PoE detection status from {source}")
         event = Event("poe", port, POE_STATUS[integer(status)])
     elif oid in (POE_TRAP + "2", POE_TRAP + "3"):
-        group, _ = table_row(values, POWER, r"\d+")
+        group, _ = table_row(values, POE_CONSUMPTION, r"\d+")
+        if not group:
+            group, _ = table_row(values, LEGACY_POWER, r"\d+")
         if not group:
             raise ValueError(f"Missing PoE group from {source}")
         event = Event("budget", group, "above" if oid.endswith(".2") else "cleared")

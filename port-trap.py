@@ -23,7 +23,7 @@ def main():
     try:
         cfg = load_config(args.config)
         source, uptime, event = parse_trap(sys.stdin.read())
-        check_source(cfg, source)
+        cfg = check_source(cfg, source)
         if event is None:
             log.info("Ignored unsupported trap from %s", source)
             return 0

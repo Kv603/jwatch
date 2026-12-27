@@ -1,14 +1,30 @@
-# A single switch. Use its management IP or a resolvable IPv4 hostname.
-host: 192.0.2.10
-switch_name: edge-sw
-# If traps leave a different address, set it here.
-# trap_source: 192.0.2.11
+# Use a unique management IPv4 address and optional shortname for each switch.
+# Entries inherit the settings below. Keep trap_community, check_interval_seconds
+# and state_dir at the top level. Replace these documentation IPs before starting.
+switches:
+  - host: 192.0.2.10
+    switch_name: edge-sw
+    # trap_source: 192.0.2.11  # only if traps use a different source address
+  - host: 192.0.2.12
+    switch_name: lab-sw
+    # Optional exceptions to the shared rule. Quote the group.port key.
+    # poe_port_map:
+    #   "1.8": ge-0/0/7
+
+# For a single switch you may replace the entire switches list with these keys:
+# host: 192.0.2.10
+# switch_name: edge-sw
 
 # SNMPv2c polling and trap reception use independent credentials.
 community: ""
 trap_community: ""
 check_interval_seconds: 60
 flap_limit: 2
+failure_threshold: 2
+
+# Enable only after checking Junos and the PoE MIB on your hardware.
+# For group 1, add this offset to the SNMP port number to get the interface suffix.
+# poe_port_offset: -1  # 1.8 -> ge-0/0/7 when the inventory confirms port 7
 
 # Set username for NETCONF via Junos PyEZ instead of SNMP polling.
 # username: ""
@@ -17,6 +33,7 @@ flap_limit: 2
 # hostkey_verify: true
 
 # Each destination is optional. Leave blank to log events only.
+# Use a Slack bot token with chat:write and the channel ID.
 slack_token: ""
 slack_channel: ""
 mqtt_host: ""
