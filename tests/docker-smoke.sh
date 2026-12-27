@@ -9,7 +9,15 @@ export JWATCH_UID=$(id -u) JWATCH_GID=$(id -g)
 export JWATCH_TRAP_PORT=${JWATCH_TRAP_PORT:-16200}
 export JWATCH_BIND_IP=${JWATCH_BIND_IP:-$(hostname -I | awk '{print $1}')}
 project="jwatch-test-$$"
-compose() { docker compose --env-file /dev/null -p "$project" "$@"; }
+# Reproduce an owner-only checkout without changing the developer's working tree.
+src="$work/src"
+mkdir -p "$src/jwatch"
+cp compose.yaml Dockerfile .dockerignore requirements.txt known_hosts.example \
+    monitor.py port-trap.py snmptrapd.conf "$src/"
+cp jwatch/*.py "$src/jwatch/"
+chmod 0700 "$src/jwatch"
+chmod 0600 "$src"/jwatch/*.py "$src"/{monitor.py,port-trap.py,snmptrapd.conf}
+compose() { docker compose --env-file /dev/null -f "$src/compose.yaml" -p "$project" "$@"; }
 cleanup() {
     compose logs --no-color || true
     compose down || true
@@ -42,6 +50,14 @@ link_up() {
 
 compose config -q
 compose build snmptrapd
+# Exercise imports and the template as a UID unrelated to the builder and image user.
+compose run --rm --no-deps --user 12345:12345 monitor python -c '
+import runpy
+import jwatch.runner
+import monitor
+runpy.run_path("/app/port-trap.py")
+assert "smoke-only" in jwatch.runner.trap_config("smoke-only")
+'
 compose up -d --no-build --pull never
 wait_for_log monitor "Poll failed"
 wait_for_log snmptrapd "Starting snmptrapd"
