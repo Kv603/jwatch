@@ -1,5 +1,9 @@
 x-jwatch: &jwatch
-  build: .
+  build:
+    context: .
+    args:
+      JWATCH_UID: "${JWATCH_UID:-1000}"
+      JWATCH_GID: "${JWATCH_GID:-1000}"
   image: jwatch:local
   init: true
   restart: unless-stopped

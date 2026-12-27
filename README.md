@@ -40,7 +40,9 @@ Use Docker Engine with Linux containers and Compose v2. The example switches are
 
    Each entry inherits top-level settings. Use a unique IPv4 `host` for polling. Omit `trap_source` unless the switch sends traps from a different IPv4 address. Here, only `192.0.2.13` may send traps on behalf of `lab-sw`. The optional `switch_name` is the shortname in Slack and the filename prefix. Both default to `host`.
 
-3. Edit `.env`. Set `JWATCH_UID` and `JWATCH_GID` to the numeric IDs printed above. Both services need to read the configuration and write to the same folder. The defaults are 1000 and 1000. Set `JWATCH_BIND_IP` to a management IP assigned to your Docker host if possible. The default `0.0.0.0` publishes on every IPv4 interface.
+3. Edit `.env`. Set `JWATCH_UID` and `JWATCH_GID` to the numeric IDs printed above. Compose passes both as [build arguments](https://docs.docker.com/reference/compose-file/build/#args) for the image’s `jwatch` account and sets the same IDs for both running services. Each ID defaults to 1000. Choose a non-root UID unused in the base image. The build reuses an existing group with the requested GID if present.
+
+   Both services need to read the configuration and write to the same folder. Set `JWATCH_BIND_IP` to a management IP assigned to your Docker host if possible. The default `0.0.0.0` publishes on every IPv4 interface.
 
    ```dotenv
    JWATCH_STATE_DIR=./data
@@ -56,6 +58,8 @@ Use Docker Engine with Linux containers and Compose v2. The example switches are
    docker compose ps
    docker compose logs -f --tail=100
    ```
+
+   After changing either ID, run `docker compose up -d --build --force-recreate`. The build leaves ownership of your host files unchanged. Exported shell variables take precedence over `.env`.
 
 Allow inbound UDP 16200 **only from the expected trap sources** at the network or Docker host firewall. Permit outbound UDP 161 for SNMP polling. SNMPv2c communities travel in clear text. Use a trusted management network. The container always listens on UDP 16200 internally. If you change `JWATCH_TRAP_PORT`, use that host port on Junos too.
 
@@ -216,6 +220,16 @@ Power · 148 W (last known 2026-01-02 08:45 UTC) of 370 W · 40% (last known 202
 ```
 
 ## Diagnose problems
+
+Both services log their effective IDs and the numeric owners and permissions of the mounts before loading the configuration. For example, a process with UID 1200 and GID 1300 might log
+
+```text
+Startup effective uid=1200 gid=1300
+Startup config path=/config/config.yaml uid=1200 gid=1300 mode=0600 (-rw-------)
+Startup data path=/data uid=1200 gid=1300 mode=0700 (drwx------)
+```
+
+If a path is missing or inaccessible, its log line reports the error. Check that the effective IDs can read the config file and write to the data directory. The diagnostics do not read or print configuration contents.
 
 ```sh
 docker compose logs --tail=100 monitor snmptrapd

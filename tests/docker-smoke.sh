@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 export JWATCH_CONFIG_FILE="$work/config.yaml"
 export JWATCH_STATE_DIR="$work/saved state"
-export JWATCH_UID=$(id -u) JWATCH_GID=$(id -g)
+# Exercise Compose's .env interpolation without inheriting the caller's IDs.
+unset JWATCH_UID JWATCH_GID
 export JWATCH_TRAP_PORT=${JWATCH_TRAP_PORT:-16200}
 export JWATCH_BIND_IP=${JWATCH_BIND_IP:-$(hostname -I | awk '{print $1}')}
 project="jwatch-test-$$"
@@ -17,7 +18,9 @@ cp compose.yaml Dockerfile .dockerignore requirements.txt known_hosts.example \
 cp jwatch/*.py "$src/jwatch/"
 chmod 0700 "$src/jwatch"
 chmod 0600 "$src"/jwatch/*.py "$src"/{monitor.py,port-trap.py,snmptrapd.conf}
-compose() { docker compose --env-file /dev/null -f "$src/compose.yaml" -p "$project" "$@"; }
+set_ids() { printf 'JWATCH_UID=%s\nJWATCH_GID=%s\n' "$1" "$2" > "$src/.env"; }
+compose() { docker compose --env-file "$src/.env" -f "$src/compose.yaml" -p "$project" "$@"; }
+set_ids 23456 100
 cleanup() {
     compose logs --no-color || true
     compose down || true
@@ -32,6 +35,8 @@ switch_name: smoke
 trap_community: smoke-only
 # Deliberately omit the polling community to exercise failure logging.
 EOF
+chmod 0600 "$JWATCH_CONFIG_FILE"
+chmod 0700 "$JWATCH_STATE_DIR"
 
 wait_for_log() {
     for attempt in {1..30}; do
@@ -49,6 +54,25 @@ link_up() {
 }
 
 compose config -q
+# Different IDs catch transposed settings. Debian already has a group with GID 100.
+compose build monitor
+docker run --rm jwatch:local python -c '
+import os, pwd
+account = pwd.getpwnam("jwatch")
+home = os.stat(account.pw_dir)
+assert (account.pw_uid, account.pw_gid) == (23456, 100)
+assert (os.geteuid(), os.getegid()) == (23456, 100)
+assert (home.st_uid, home.st_gid) == (23456, 100)
+'
+for service in monitor snmptrapd; do
+    compose run --rm --no-deps "$service" python -c '
+import os
+assert (os.geteuid(), os.getegid()) == (23456, 100)
+'
+done
+
+# Rebuild with the IDs owning the private bind mounts for the full service test.
+set_ids "$(id -u)" "$(id -g)"
 compose build snmptrapd
 # Exercise imports and the template as a UID unrelated to the builder and image user.
 compose run --rm --no-deps --user 12345:12345 monitor python -c '
@@ -59,6 +83,11 @@ runpy.run_path("/app/port-trap.py")
 assert "smoke-only" in jwatch.runner.trap_config("smoke-only")
 '
 compose up -d --no-build --pull never
+for service in monitor snmptrapd; do
+    wait_for_log "$service" "effective uid=$(id -u) gid=$(id -g)"
+    wait_for_log "$service" "config path=/config/config.yaml uid=$(id -u) gid=$(id -g) mode=0600"
+    wait_for_log "$service" "data path=/data uid=$(id -u) gid=$(id -g) mode=0700"
+done
 wait_for_log monitor "Poll failed"
 wait_for_log snmptrapd "Starting snmptrapd"
 sleep 1
